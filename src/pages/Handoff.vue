@@ -3,6 +3,7 @@ import { computed, ref } from 'vue'
 import { exportHandoff } from '../core/exports'
 import { meta, rowTime } from '../core/workspace'
 import { useWorkspace, workspace } from '../store'
+import type { Handoff } from '../core/types'
 import ResultPanel from '../components/ResultPanel.vue'
 import SectionHead from '../components/SectionHead.vue'
 
@@ -11,11 +12,21 @@ const selected = ref('')
 const note = ref('')
 const error = ref('')
 const run = computed(() => app.state.runs.find(row => row.id === selected.value) ?? app.state.runs[0])
-const signed = computed(() => app.state.handoffs.find(item => item.runId === run.value?.id))
+const signed = computed<Handoff | undefined>(() => app.state.handoffs.find(item => item.runId === run.value?.id))
+const voucher = computed(() => {
+  const candidate = signed.value ?? run.value
+  return candidate?.figures ? candidate : undefined
+})
 function choose(id: string) {
   selected.value = id
   note.value = ''
   error.value = ''
+}
+function submit() {
+  if (!run.value) return
+  // 签发是幂等的：已签发时重试直接复用档案袋里的那张，不新增第二张
+  error.value = workspace.sign(run.value.id, note.value)
+  if (!error.value) note.value = ''
 }
 </script>
 
@@ -26,7 +37,7 @@ function choose(id: string) {
       <div class="result-stack">
         <section class="panel"><h2>演算历史</h2><div class="run-list">
           <button v-for="row in app.state.runs" :key="row.id" class="run-choice" :aria-pressed="run.id === row.id" @click="choose(row.id)">
-            <strong>{{ row.scenario }}</strong><small>{{ rowTime(row.at) }} · {{ row.inputs.length }} 条输入</small>
+            <strong>{{ row.scenario }}</strong><small>{{ rowTime(row.at) }} · {{ row.inputs.length }} 条输入<template v-if="row.basis"> · {{ row.basis.label }}</template></small>
           </button>
         </div></section>
         <section class="panel">
@@ -34,11 +45,32 @@ function choose(id: string) {
           <p v-if="signed" class="signed-note">{{ signed.note }}<br /><small>{{ rowTime(signed.at) }}</small></p>
           <label v-else class="field"><span>交接说明</span><textarea v-model="note" rows="3" :disabled="app.state.role !== 'reviewer'" /></label>
           <div class="actions action-row">
-            <AppButton v-if="!signed" primary :disabled="app.state.role !== 'reviewer'" @click="error = workspace.sign(run.id, note)">{{ meta.handoff }}</AppButton>
+            <AppButton v-if="!signed" primary :disabled="app.state.role !== 'reviewer'" @click="submit">{{ meta.handoff }}</AppButton>
             <AppButton :disabled="!signed || app.state.role === 'reader'" @click="exportHandoff(run, signed)">导出凭证</AppButton>
           </div>
           <p v-if="error" class="feedback" role="alert">{{ error }}</p>
           <p v-if="!signed && app.state.role !== 'reviewer'">请切换到复核员签发。</p>
+        </section>
+        <section v-if="voucher" class="panel voucher-card" data-testid="voucher">
+          <h2>凭证数据口径</h2>
+          <dl class="voucher-meta">
+            <div><dt>曲线依据</dt><dd data-testid="voucher-basis">{{ voucher.figures.basis.label }}</dd></div>
+            <div><dt>顶层筛毛重</dt><dd>{{ voucher.figures.basis.topGross ?? '—' }} g</dd></div>
+            <div><dt>回收量</dt><dd data-testid="voucher-total">{{ voucher.figures.total }} g</dd></div>
+            <div><dt>质量闭合偏差</dt><dd>{{ voucher.figures.closure === null ? '—' : voucher.figures.closure + '%' }}</dd></div>
+          </dl>
+          <div class="table-scroll"><table aria-label="凭证各筛孔通过率">
+            <thead><tr><th scope="col">筛层</th><th scope="col">筛孔径 (mm)</th><th scope="col">留存 (g)</th><th scope="col">累计通过率 (%)</th></tr></thead>
+            <tbody>
+              <tr v-for="row in voucher.figures.sieves" :key="row.id">
+                <th scope="row">{{ row.name }}</th>
+                <td>{{ row.opening === 0 ? '底盘（0）' : row.opening }}</td>
+                <td>{{ row.retained }}</td>
+                <td data-testid="voucher-passing">{{ row.passing === null ? '待补全' : row.passing }}</td>
+              </tr>
+            </tbody>
+          </table></div>
+          <p class="voucher-foot">表内回收量与各筛孔通过率均取自本次称量演算，与曲线依据口径一致；档案袋仅收这一张正式凭证。</p>
         </section>
       </div>
       <ResultPanel :result="run.result" />
